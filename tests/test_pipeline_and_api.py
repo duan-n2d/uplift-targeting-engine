@@ -81,3 +81,25 @@ def test_psi():
     a = rng.normal(size=50_000)
     assert drift.psi(a, rng.normal(size=50_000)) < 0.01
     assert drift.psi(a, rng.normal(loc=0.5, size=50_000)) > 0.1
+
+
+@pytest.mark.parametrize(
+    ("value", "expected_status"), [(0.0, "stable"), (-1.0, "drift"), (1.0, "drift")]
+)
+def test_psi_table_detects_both_directions_from_constant_reference(value, expected_status):
+    rows = drift.psi_table(np.zeros((100, 1)), np.full((100, 1), value), ["constant"])
+    assert rows[0]["status"] == expected_status
+    assert (rows[0]["psi"] == 0.0) == (value == 0.0)
+
+
+@pytest.mark.parametrize("invalid", [np.array([]), np.array([np.nan]), np.array([np.inf])])
+def test_psi_does_not_assign_a_status_to_invalid_samples(invalid):
+    with pytest.raises(ValueError, match="nonempty, finite"):
+        drift.psi(np.zeros(100), invalid)
+
+
+def test_psi_detects_discrete_mix_change_when_quantiles_collapse():
+    ref = np.r_[np.zeros(99), 1.0]
+    assert drift.bin_edges(ref).size == 1
+    assert drift.psi(ref, ref) == pytest.approx(0.0)
+    assert drift.status(drift.psi(ref, np.ones(100))) == "drift"
