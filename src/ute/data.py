@@ -69,6 +69,26 @@ def load(path: Path = config.PARQUET, sample_frac: float | None = None, seed: in
 
 
 def frame_from_polars(df: pl.DataFrame) -> Frame:
+    """Validate the Criteo randomized ad schema before constructing model inputs.
+
+    Criteo has no feature timestamps. Retail feature stores must enforce an as-of join
+    before this boundary; the API requires an explicit features_as_of for simulations.
+    """
+    expected = set(SCHEMA)
+    if set(df.columns) != expected:
+        raise ValueError(f"Criteo columns must be exactly {sorted(expected)}")
+    if df.null_count().sum_horizontal().item() != 0:
+        raise ValueError("Criteo data contains nulls")
+    for name in config.FEATURES:
+        if (
+            not df[name].dtype.is_numeric()
+            or not df[name].is_finite().all()
+            or df[name].cast(pl.Float64).abs().max() > float(np.finfo(np.float32).max)
+        ):
+            raise ValueError(f"invalid feature: {name}")
+    for name in ("treatment", "conversion", "visit", "exposure"):
+        if not df[name].is_in([0, 1]).all():
+            raise ValueError(f"{name} must be binary")
     return Frame(
         X=df.select(config.FEATURES).to_numpy().astype(np.float32, copy=False),
         t=df["treatment"].to_numpy().astype(np.int8, copy=False),

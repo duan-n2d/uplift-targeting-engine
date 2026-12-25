@@ -3,6 +3,8 @@ valid, run the leakage study and the drift check, write small artifacts, log to 
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import platform
@@ -19,6 +21,22 @@ from sklearn.metrics import roc_auc_score
 from ute import config, drift, metrics
 from ute.data import Frame, load, split
 from ute.learners import LEARNERS, UPLIFT_LEARNERS, ResponseModel
+
+
+def frame_fingerprint(frame: Frame) -> str:
+    """Hash all input rows, including treatment and outcomes, before splitting."""
+    digest = hashlib.sha256()
+    for array in (
+        frame.X,
+        frame.t,
+        *(frame.y[k] for k in sorted(frame.y)),
+        *(frame.extra[k] for k in sorted(frame.extra)),
+    ):
+        contiguous = np.ascontiguousarray(array)
+        digest.update(str(contiguous.shape).encode())
+        digest.update(str(contiguous.dtype).encode())
+        digest.update(memoryview(contiguous).cast("B"))
+    return digest.hexdigest()
 
 
 def _log(msg: str) -> None:
@@ -74,6 +92,7 @@ def run(
     if frame is None:
         _log(f"loading parquet (sample_frac={sample_frac})")
         frame = load(sample_frac=sample_frac)
+    data_fingerprint = frame_fingerprint(frame)
     n_rows = len(frame)
     train, valid, test = split(frame)
     del frame
@@ -88,6 +107,7 @@ def run(
             "treatment_share": float(np.mean(test.t)),
             "n_boot": n_boot,
             "seed": config.SEED,
+            "data_fingerprint": data_fingerprint,
             "python": platform.python_version(),
         },
         "outcomes": {},
@@ -185,8 +205,34 @@ def run(
 
         if production is not None:
             name, learner, s_valid = production
+            serialized = io.BytesIO()
+            joblib.dump(learner, serialized, compress=3)
+            version_digest = hashlib.sha256()
+            version_digest.update(serialized.getvalue())
+            version_digest.update(data_fingerprint.encode())
+            version_digest.update(
+                json.dumps(
+                    {
+                        "features": config.FEATURES,
+                        "outcome": "conversion",
+                        "learner": name,
+                        "seed": config.SEED,
+                        "params": params,
+                    },
+                    sort_keys=True,
+                    default=str,
+                ).encode()
+            )
             bundle = {
                 "name": name,
+                "effect_domain": "criteo_ads",
+                "model_version": version_digest.hexdigest()[:16],
+                "data_fingerprint": data_fingerprint,
+                "monitor_reference": train.X[
+                    np.random.default_rng(config.SEED).choice(
+                        len(train), min(10_000, len(train)), replace=False
+                    )
+                ],
                 "learner": learner,
                 "features": config.FEATURES,
                 "outcome": "conversion",
