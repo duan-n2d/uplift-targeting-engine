@@ -7,7 +7,7 @@ rule, "send it to the people most likely to buy", spends much of the budget on *
 (they would have bought anyway) and some of it on **sleeping dogs** (the message puts them off).
 What the business actually wants is the people whose behaviour the voucher *changes*.
 
-This project ranks customers by **uplift**, the estimated causal effect of the voucher on their
+This project ranks users by **uplift**, the estimated causal effect of Criteo ad treatment on their
 conversion, using the 14-million-row randomised experiment Criteo released for this purpose. It
 compares uplift learners with the response-model baseline on a held-out test split, picks a
 production model on the validation split only, and serves it behind a scoring API and a budget
@@ -115,9 +115,32 @@ curl -s localhost:8000/score -H 'content-type: application/json' -d '{
 }'
 ```
 
-The decision uses the score threshold that selects the top `budget` share of the *validation
-population*, so a customer gets the same answer whether they are scored alone or in a batch of
-50,000.
+`/score` returns a legacy ranking candidate flag based on the validation population threshold;
+it is not a send authorization. `/decide` is the operational policy simulation. It accepts a
+complete campaign batch, unique stable IDs, eligibility, a hard `budget_count`, deterministic
+`holdout_share`, conversion margin, voucher cost, contact cost, and timezone-aware
+`features_as_of` / `decision_at` timestamps. It ranks eligible non-holdout users by expected
+incremental profit (`uplift × margin - voucher_cost - contact_cost`) and rejects nonpositive
+profit even if uplift is positive. An optional `manual_review_below_profit` threshold routes
+thin positive profit cases to a review queue with `target: false`; any later approved send must
+share the same campaign budget and holdout. The response includes reason codes. Duplicate IDs, future
+features, nonfinite inputs, and invalid policy
+values are rejected. The holdout hash is stable for a given campaign ID and user ID.
+
+The Criteo model has **ad effects**, no retail voucher outcomes, and no feature timestamps.
+Therefore `/decide` requires `simulation_only: true` and cannot authorize a real voucher send.
+`features_as_of` is a caller assertion checked against `decision_at`, not an independently
+verified timestamp from Criteo. The model bundle includes a version hash of the fitted learner,
+configuration, and all input data values, plus a separate data fingerprint.
+For a retail deployment, collect a randomized voucher experiment, build as-of feature joins,
+validate voucher effects and costs, and calibrate a retail model. Submit the complete audience
+once per campaign: the absolute cap applies to a single request, not across requests.
+
+`/monitor` compares a submitted feature batch with up to 10,000 deterministic training rows
+stored in the model bundle. It returns per-feature PSI/status and the model version without
+storing the submitted batch. It requires at least 100 rows; PSI from small batches can be noisy
+and says nothing about causal model performance. Actual outcome and policy monitoring needs a
+fresh randomized retail holdout, which Criteo cannot supply.
 
 ## Leakage: why `exposure` and `visit` are not features
 
