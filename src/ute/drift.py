@@ -18,9 +18,29 @@ def bin_edges(reference: np.ndarray, bins: int = 10) -> np.ndarray:
 
 
 def psi(reference: np.ndarray, current: np.ndarray, bins: int = 10) -> float:
+    reference, current = np.asarray(reference), np.asarray(current)
+    for values in (reference, current):
+        if values.ndim != 1 or not values.size or not np.isfinite(values).all():
+            raise ValueError("PSI requires nonempty, finite one-dimensional samples")
     edges = bin_edges(reference, bins)
-    ref = np.bincount(np.searchsorted(edges, reference, side="right"), minlength=len(edges) + 1)
-    cur = np.bincount(np.searchsorted(edges, current, side="right"), minlength=len(edges) + 1)
+    if edges.size == 1:
+        # When quantiles collapse, keep an exact-match bin at the sole edge.
+        # This preserves the mass of a dominant value in heavily discrete features.
+        value = edges[0]
+
+        def counts(sample):
+            return np.array(
+                [
+                    np.count_nonzero(sample < value),
+                    np.count_nonzero(sample == value),
+                    np.count_nonzero(sample > value),
+                ]
+            )
+
+        ref, cur = counts(reference), counts(current)
+    else:
+        ref = np.bincount(np.searchsorted(edges, reference, side="right"), minlength=len(edges) + 1)
+        cur = np.bincount(np.searchsorted(edges, current, side="right"), minlength=len(edges) + 1)
     p = ref / ref.sum() + EPS
     q = cur / cur.sum() + EPS
     return float(np.sum((q - p) * np.log(q / p)))
