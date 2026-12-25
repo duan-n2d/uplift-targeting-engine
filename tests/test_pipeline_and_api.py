@@ -129,3 +129,38 @@ def test_psi():
     a = rng.normal(size=50_000)
     assert drift.psi(a, rng.normal(size=50_000)) < 0.01
     assert drift.psi(a, rng.normal(loc=0.5, size=50_000)) > 0.1
+
+
+@pytest.mark.parametrize("dominant,shifted", [(0.0, 1.0), (1.0, 0.0)])
+def test_monitor_detects_collapsed_quantile_shift(monkeypatch, dominant, shifted):
+    # No training or external dataset: the endpoint only needs a reference bundle.
+    features = [f"f{j}" for j in range(12)]
+    reference = np.zeros((100, 12), dtype=np.float32)
+    reference[:, 0] = dominant
+    reference[-1, 0] = shifted
+    bundle = {
+        "features": features,
+        "monitor_reference": reference,
+        "model_version": "synthetic-unchanged",
+    }
+    monkeypatch.setattr(api, "_bundle", lambda: bundle)
+    client = TestClient(api.app)
+
+    def monitor(rows):
+        customers = [dict(zip(features, row.tolist(), strict=True)) for row in rows]
+        response = client.post("/monitor", json={"customers": customers})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["model_version"] == bundle["model_version"]
+        assert body["reference_rows"] == body["current_rows"] == 100
+        return {row["feature"]: row for row in body["features"]}
+
+    control = monitor(reference)
+    assert all(row["status"] == "stable" and row["psi"] == 0 for row in control.values())
+
+    current = reference.copy()
+    current[:, 0] = shifted
+    result = monitor(current)
+    assert result["f0"]["status"] == "drift"
+    assert result["f0"]["psi"] > 0.25
+    assert all(result[f] == control[f] for f in features[1:])
